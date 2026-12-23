@@ -6,14 +6,14 @@ python-multipart==0.0.32
 httpx==0.28.1
 Jinja2==3.1.6
 SQLAlchemy[asyncio]==2.0.51
-asyncmy==0.2.11
+asyncmy==0.2.12
 alembic==1.18.5
-PyJWT==2.15.0
+PyJWT==2.15.1
 pwdlib[argon2,bcrypt]==0.3.0
 celery[redis]==5.5.3
 redis==5.2.1
 cryptography==50.0.1
-dnspython==2.9.0
+dnspython==2.9.2
 uuid6==2025.0.1
 # IANA time zones for zoneinfo (delivery windows in the store's time zone); the slim
 # image and Windows dev boxes have no system database.
