@@ -1,18 +1,20 @@
 fastapi==0.141.1
+# Dependência do fastapi, pinada: a 1.11.2 fecha CVE-2026-155725 (charset do multipart).
+starlette==1.11.2
 uvicorn[standard]==0.52.0
 pydantic==2.13.4
 pydantic-settings==2.14.2
-python-multipart==0.0.32
+python-multipart==0.0.37
 httpx==0.28.1
 Jinja2==3.1.6
 SQLAlchemy[asyncio]==2.0.51
-asyncmy==0.2.12
+asyncmy==0.2.18
 alembic==1.18.5
 PyJWT==2.15.1
 pwdlib[argon2,bcrypt]==0.3.0
 celery[redis]==5.5.3
 redis==5.2.1
-cryptography==50.0.1
+cryptography==50.0.2
 dnspython==2.9.2
 uuid6==2025.0.1
 # IANA time zones for zoneinfo (delivery windows in the store's time zone); the slim

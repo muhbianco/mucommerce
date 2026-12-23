@@ -21,9 +21,9 @@ const nextConfig: NextConfig = {
   output: process.env.NEXT_STANDALONE === "0" ? undefined : "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
-  images: {
-    remotePatterns: [{ protocol: "https", hostname: "storage.s3.muhbianco.com.br" }],
-  },
+  // Nada aqui usa next/image. Desligado, o /_next/image responde 404 e sai do alcance das falhas
+  // do otimizador (CVE-2026-154799, CVE-2026-154800).
+  images: { unoptimized: true },
   async headers() {
     return [
       {
