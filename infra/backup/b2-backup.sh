@@ -13,7 +13,8 @@
 #
 # 5. **Duas peças, dois arquivos.** Banco e mídia falham por motivos diferentes e se restauram
 #    separados. Um erro numa peça não pode custar a outra: as duas rodam, e o job só fecha em
-#    erro no fim, dizendo qual quebrou.
+#    erro no fim, dizendo qual quebrou. Rodar como `peca || …` desliga o `set -e` dentro da peça: cada
+#    comando que pode falhar precisa do seu `|| return 1`.
 # 6. **A mídia sai do diretório do MinIO, não da API.** Assim o job não precisa de mais uma
 #    credencial (a do MinIO fica com a aplicação) e não depende do serviço estar de pé. O preço
 #    é que um objeto gravado no exato instante do tar pode sair pela metade — é upload que o
@@ -95,22 +96,24 @@ enviar() {
   fi
 
   aws_s3 "$arquivo" "$nome" s3 cp "/tmp/$nome" \
-    "s3://${MUCOMMERCE_BACKUP_BUCKET}/daily/${prefixo}/${nome}" --only-show-errors
+    "s3://${MUCOMMERCE_BACKUP_BUCKET}/daily/${prefixo}/${nome}" --only-show-errors || return 1
   remoto="$(aws_s3 "$arquivo" "$nome" s3api head-object \
     --bucket "$MUCOMMERCE_BACKUP_BUCKET" --key "daily/${prefixo}/${nome}" \
     --query ContentLength --output text | tr -d '\r')"
   [ "$remoto" = "$tamanho" ] || {
     echo "tamanho no bucket ($remoto) difere do local ($tamanho)" >&2; return 1; }
   echo "      daily/${prefixo}/${nome} confere ($tamanho bytes)"
+  ENVIADOS+=("daily/${prefixo}/${nome} ${tamanho}")
 
   # Domingo ganha uma cópia no prefixo semanal. Cópia no servidor, sem subir de novo.
   if [ "$(date -u +%u)" = "7" ]; then
     aws_s3 "$arquivo" "$nome" s3 cp \
       "s3://${MUCOMMERCE_BACKUP_BUCKET}/daily/${prefixo}/${nome}" \
-      "s3://${MUCOMMERCE_BACKUP_BUCKET}/weekly/${prefixo}/${nome}" --only-show-errors
+      "s3://${MUCOMMERCE_BACKUP_BUCKET}/weekly/${prefixo}/${nome}" --only-show-errors || {
+        echo "a cópia semanal de ${nome} falhou (a diária subiu)" >&2; return 1; }
     echo "      weekly/${prefixo}/${nome} (domingo)"
+    ENVIADOS+=("weekly/${prefixo}/${nome}")
   fi
-  ENVIADOS+=("daily/${prefixo}/${nome} ${tamanho}")
 }
 
 # ------------------------------------------------------------------ 1. banco das lojas
@@ -121,14 +124,14 @@ banco() {
   nice -n 19 ionice -c3 mariadb-dump \
     --single-transaction --hex-blob --routines --events --triggers \
     --default-character-set=utf8mb4 \
-    "$SCHEMA" >"$bruto"
+    "$SCHEMA" >"$bruto" || return 1
 
   # mariadb-dump fecha com esta linha. Sem ela, o dump acabou no meio.
   tail -c 200 "$bruto" | grep -q 'Dump completed' || {
     echo "dump de $SCHEMA não terminou (sem marca de conclusão)" >&2; return 1; }
   echo "      $(stat -c %s "$bruto") bytes"
 
-  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado"
+  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado" || return 1
   # Volta o caminho inteiro. É o que separa "gerou um arquivo" de "gerou um backup".
   decifrar "$cifrado" | zstd -d -q -c | tail -c 200 | grep -q 'Dump completed' || {
     echo "o dump cifrado não volta íntegro; nada foi enviado" >&2; return 1; }
@@ -140,22 +143,30 @@ banco() {
 # ------------------------------------------------------------------ 2. mídia das lojas
 midia() {
   local cifrado="$TMP/commerce-media-${CARIMBO}.tar.zst.gpg"
-  local dirs=() b
+  local dirs=() ausentes=() b estados itens
   for b in $BUCKETS_MIDIA; do
-    [ -d "$MINIO_DIR/$b" ] && dirs+=("$b")
+    if [ -d "$MINIO_DIR/$b" ]; then dirs+=("$b"); else ausentes+=("$b"); fi
   done
   [ ${#dirs[@]} -gt 0 ] || { echo "nenhum bucket de mídia em $MINIO_DIR" >&2; return 1; }
 
   echo "[2/2] mídia: empacotando ${dirs[*]}"
   nice -n 19 ionice -c3 tar -C "$MINIO_DIR" -cf - "${dirs[@]}" \
     | nice -n 19 zstd -9 -q -c | cifrar "$cifrado"
+  estados=("${PIPESTATUS[@]}")
+  # O tar sai com 1 quando um arquivo muda durante a leitura, o que é normal com o MinIO de pé. Acima
+  # disso ele parou no meio.
+  if [ "${estados[0]}" -gt 1 ] || [ "${estados[1]}" -ne 0 ] || [ "${estados[2]}" -ne 0 ]; then
+    echo "o tar da mídia não terminou (${estados[*]}); nada foi enviado" >&2; return 1
+  fi
 
   # Conferir aqui é listar o tar de volta: pega arquivo truncado e senha errada.
-  local itens
-  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)"
+  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)" || {
+    echo "o tar cifrado não volta íntegro; nada foi enviado" >&2; return 1; }
   [ "$itens" -gt 0 ] || { echo "o tar cifrado volta vazio; nada foi enviado" >&2; return 1; }
   echo "      $itens itens conferidos no arquivo cifrado"
-  enviar "$cifrado" "media"
+  enviar "$cifrado" "media" || return 1
+  # O que existe já subiu, mas bucket que sumiu não pode virar backup "completo".
+  [ ${#ausentes[@]} -eq 0 ] || { echo "bucket ausente em $MINIO_DIR: ${ausentes[*]}" >&2; return 1; }
 }
 
 for peca in banco midia; do
@@ -173,6 +184,17 @@ if [ ${#FALHAS[@]} -gt 0 ]; then
   exit 1
 fi
 
+# O `last-success` é o que o `backup-watch` do hel1-ops confere de manhã: ensaio não conta.
+if [ "$DRY_RUN" = "1" ]; then
+  echo "pronto. Ensaio: não conta como o backup da noite."
+  exit 0
+fi
+
+# Num temporário e depois `mv`: disco cheio não pode apagar o registro do último backup bom.
 mkdir -p "$ESTADO"
-printf '%s %s\n' "$CARIMBO" "${ENVIADOS[*]}" >"$ESTADO/last-success"
+if ! { printf '%s %s\n' "$CARIMBO" "${ENVIADOS[*]}" >"$ESTADO/.last-success.novo" \
+       && mv "$ESTADO/.last-success.novo" "$ESTADO/last-success"; }; then
+  echo "SEM REGISTRO: tudo subiu, mas não gravei $ESTADO/last-success" >&2
+  exit 1
+fi
 echo "pronto."
