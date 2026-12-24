@@ -7,9 +7,10 @@ reserve → activate (or release).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.api.deps import DbSession, require_internal
 from app.api.v1.endpoints.internal import _panel_host
@@ -22,6 +23,7 @@ from app.schemas.provisioning import (
     StoreBillingState,
     StoreRead,
     StoreReserve,
+    StoreUsageRead,
 )
 
 router = APIRouter(
@@ -134,6 +136,21 @@ async def chatwoot_state(session: DbSession, subscription_ref: Ref) -> ChatwootD
         raise NotFoundError("Nenhuma loja para esta assinatura.")
     await session.refresh(tenant, ["domains"])
     return ChatwootDomainsRead.of(tenant)
+
+
+@router.get(
+    "/{subscription_ref}/usage",
+    response_model=StoreUsageRead,
+    summary="O que a loja fez desde uma data (o catálogo decide se há reembolso)",
+)
+async def store_usage(
+    session: DbSession,
+    subscription_ref: Ref,
+    since: Annotated[datetime, Query(description="Início do período pago (UTC).")],
+) -> StoreUsageRead:
+    return StoreUsageRead.of(
+        await StoreProvisioningService(session).usage(subscription_ref, since=since)
+    )
 
 
 @router.get(

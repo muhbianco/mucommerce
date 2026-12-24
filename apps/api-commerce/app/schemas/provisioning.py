@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.provisioning.service import StoreUsage
 from app.schemas.common import StrictModel
 from app.tenancy.dns import instructions_for
 from app.tenancy.models import DomainKind, DomainPurpose, DomainStatus, Tenant, TenantDomain
@@ -33,6 +34,36 @@ class StoreBillingState(StrictModel):
     # a suspension with no deadline takes the storefront down right away.
     grace_until: datetime | None = None
     reason: str | None = Field(default=None, max_length=120)
+
+
+class StoreUsageRead(BaseModel):
+    """What the store did since a date. Facts only: whether that is "used" is the catalog's call.
+
+    The catalog owns the money, so it also owns the refund rule (api-agents
+    `subscription_service`); this side just counts.
+    """
+
+    tenant_id: str
+    status: str
+    since: datetime
+    # On the store at some point since then: still there, or archived after it. Archiving the
+    # whole catalog right before asking for the money back does not make the store unused.
+    products: int
+    # Of those, the ones that were ever put up for sale.
+    products_published: int
+    # Orders placed since then, whatever became of them (cancelled ones included).
+    orders: int
+
+    @classmethod
+    def of(cls, usage: StoreUsage) -> StoreUsageRead:
+        return cls(
+            tenant_id=usage.tenant_id,
+            status=usage.status,
+            since=usage.since,
+            products=usage.products,
+            products_published=usage.products_published,
+            orders=usage.orders,
+        )
 
 
 class DomainState(BaseModel):

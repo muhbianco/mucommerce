@@ -15,13 +15,15 @@ renews anything: the catalog owns the money, this module owns the store.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.outbox import emit
 from app.audit.writer import audit
+from app.catalog.models import Product
 from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.hosts import InvalidHostnameError, normalize_hostname
@@ -29,6 +31,8 @@ from app.core.scopes import TenantRole
 from app.identity.repository import AdminUserRepository
 from app.identity.service import AdminAuthService
 from app.models.base import utcnow
+from app.orders.models import Order
+from app.tenancy.context import CROSS_TENANT_OPTION
 from app.tenancy.models import (
     DomainKind,
     DomainPurpose,
@@ -49,6 +53,16 @@ ORPHAN_RESERVATION_AGE = timedelta(hours=24)
 ACTOR = Actor.system("provisioning")
 
 
+@dataclass(frozen=True, slots=True)
+class StoreUsage:
+    tenant_id: str
+    status: str
+    since: datetime
+    products: int
+    products_published: int
+    orders: int
+
+
 class StoreProvisioningService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -57,6 +71,35 @@ class StoreProvisioningService:
     async def by_subscription(self, subscription_ref: str) -> Tenant | None:
         stmt = select(Tenant).where(Tenant.subscription_ref == subscription_ref)
         return (await self.session.execute(stmt)).scalars().first()
+
+    async def usage(self, subscription_ref: str, *, since: datetime) -> StoreUsage:
+        """Products and orders of this store since `since`. Read-only; counts, never rows."""
+        tenant = await self._require(subscription_ref)
+        start = since if since.tzinfo else since.replace(tzinfo=UTC)
+        # No tenant is bound on this route (the caller speaks in subscriptions), so the filter
+        # is written out in both queries.
+        cross = {CROSS_TENANT_OPTION: True}
+        products, published = (
+            await self.session.execute(
+                select(func.count(Product.id), func.count(Product.published_at))
+                .where(Product.tenant_id == tenant.id)
+                .where(or_(Product.archived_at.is_(None), Product.archived_at >= start))
+                .execution_options(**cross)
+            )
+        ).one()
+        orders = await self.session.scalar(
+            select(func.count(Order.id))
+            .where(Order.tenant_id == tenant.id, Order.created_at >= start)
+            .execution_options(**cross)
+        )
+        return StoreUsage(
+            tenant_id=tenant.id,
+            status=tenant.status,
+            since=start,
+            products=int(products),
+            products_published=int(published),
+            orders=int(orders or 0),
+        )
 
     async def reserve(
         self,
