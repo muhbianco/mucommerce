@@ -28,8 +28,10 @@ steps:
       # Known vulnerabilities in the pinned runtime deps. PYSEC-2026-286 (asyncmy, no fixed
       # release): SQL injection through attacker-chosen *dict keys* in query parameters;
       # SQLAlchemy always binds its own generated names, so no input ever reaches that path.
+      # CVE-2026-137940 (Pillow, no fixed release on 2026-12-24): crash in ImageMath integer
+      # division; nothing here imports ImageMath. Drop it when a Pillow above 13.0.0 ships.
       - pip install --quiet pip-audit==2.10.1
-      - pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-286
+      - pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-286 --ignore-vuln CVE-2026-137940
 
   api-mariadb:
     image: python:3.12-slim

@@ -13,7 +13,7 @@ pwdlib[argon2,bcrypt]==0.3.0
 celery[redis]==5.5.3
 redis==5.2.1
 cryptography==50.0.1
-dnspython==2.9.0
+dnspython==2.9.2
 uuid6==2025.0.1
 # IANA time zones for zoneinfo (delivery windows in the store's time zone); the slim
 # image and Windows dev boxes have no system database.
